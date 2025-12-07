@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { useState, useEffect } from 'react';
 import Image from 'next/image';
 
+const MAX_POKEMON = 1025
+
 interface QuizQuestion {
   id: number;
   question: string;
@@ -20,133 +22,245 @@ interface SaveScoreResponse {
 }
 
 export default function PokemonQuiz() {
+  // LocalStorage 키
+  const STORAGE_KEY = 'pokemon_quiz_state';
+
+  // 퀴즈 상태 저장
+  const saveQuizState = (custom?: Partial<{
+    currentQuestion: number;
+    score: number;
+    lives: number;
+    questionCount: number;
+    quizFinished: boolean;
+  }>) => {
+    const state = {
+      currentQuestion,
+      score,
+      lives,
+      questionCount,
+      quizFinished,
+      ...custom,
+    };
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    }
+  };
+
+  // 퀴즈 상태 복원
+  const [restored, setRestored] = useState(false);
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        try {
+          const state = JSON.parse(saved);
+          if (state && !state.quizFinished) {
+            setCurrentQuestion(state.currentQuestion ?? 0);
+            setScore(state.score ?? 0);
+            setLives(state.lives ?? MAX_LIVES);
+            setQuestionCount(state.questionCount ?? 0);
+            setQuizFinished(false);
+            setRestored(true);
+          }
+        } catch {}
+      }
+      setRestored(true);
+    }
+  }, []);
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
   const [currentQuestion, setCurrentQuestion] = useState(0);
   const [score, setScore] = useState(0);
+  const [lives, setLives] = useState(3);
   const [showResult, setShowResult] = useState(false);
   const [selectedAnswer, setSelectedAnswer] = useState<number | null>(null);
   const [quizFinished, setQuizFinished] = useState(false);
-  const [answeredQuestions, setAnsweredQuestions] = useState<boolean[]>([]);
   const [loading, setLoading] = useState(true);
   const [playerName, setPlayerName] = useState('');
   const [scoreSaved, setScoreSaved] = useState(false);
   const [saveLoading, setSaveLoading] = useState(false);
+  const [questionCount, setQuestionCount] = useState(0);
 
-  // PokeAPI에서 퀴즈 데이터 생성 (한국어 포함)
-  useEffect(() => {
-    const generateQuiz = async () => {
-      try {
-        setLoading(true);
-        
-        // 임의의 포켓몬 10마리 선택
-        const quizSize = 10;
-        const randomIds: number[] = [];
-        
-        for (let i = 0; i < quizSize; i++) {
-          let randomId = Math.floor(Math.random() * 1025) + 1;
-          while (randomIds.includes(randomId)) {
-            randomId = Math.floor(Math.random() * 1025) + 1;
-          }
-          randomIds.push(randomId);
-        }
-        
-        // 각 포켓몬에 대해 퀴즈 생성
-        const questions = await Promise.all(
-          randomIds.map(async (id) => {
-            // 정답 포켓몬
-            const response = await fetch(`https://pokeapi.co/api/v2/pokemon/${id}`);
-            const pokemon = await response.json();
-            
-            // 한국어 이름 가져오기
-            const speciesResponse = await fetch(pokemon.species.url);
-            const speciesData = await speciesResponse.json();
-            const correctName = speciesData.names.find((n: any) => n.language.name === 'ko')?.name 
-              || pokemon.name.charAt(0).toUpperCase() + pokemon.name.slice(1);
-            
-            // 오답 포켓몬 3개 선택
-            const otherIds = new Set<number>();
-            while (otherIds.size < 3) {
-              const otherId = Math.floor(Math.random() * 151) + 1;
-              if (otherId !== id) {
-                otherIds.add(otherId);
-              }
-            }
-            
-            const otherPokemon = await Promise.all(
-              Array.from(otherIds).map(async (otherId) => {
-                const otherResponse = await fetch(`https://pokeapi.co/api/v2/pokemon/${otherId}`);
-                const otherPokemonData = await otherResponse.json();
-                
-                const otherSpeciesResponse = await fetch(otherPokemonData.species.url);
-                const otherSpeciesData = await otherSpeciesResponse.json();
-                const otherName = otherSpeciesData.names.find((n: any) => n.language.name === 'ko')?.name 
-                  || otherPokemonData.name.charAt(0).toUpperCase() + otherPokemonData.name.slice(1);
-                
-                return otherName;
-              })
-            );
-            
-            // 선택지 섞기
-            const allOptions = [correctName, ...otherPokemon].sort(() => Math.random() - 0.5);
-            const correctAnswerIndex = allOptions.indexOf(correctName);
-            
-            return {
-              id: id,
-              question: '이 포켓몬의 이름은?',
-              image: pokemon.sprites.other['official-artwork'].front_default || pokemon.sprites.front_default,
-              options: allOptions,
-              correctAnswer: correctAnswerIndex,
-              pokemonId: id,
-              explanation: `${correctName}입니다!`
-            };
-          })
-        );
-        
-        setQuizQuestions(questions);
-      } catch (error) {
-        console.error('퀴즈를 생성하는 중 오류가 발생했습니다:', error);
-      } finally {
-        setLoading(false);
-      }
+  const MAX_LIVES = 3;
+  const QUESTIONS_TO_GENERATE = 100; // 미리 100개의 문제를 생성
+
+  // 문제 생성 함수: 이름/타입/특성
+  const generateNameQuestion = async (id: number): Promise<QuizQuestion> => {
+    const response = await fetch(`https://pokeapi.co/api/v2/pokemon/${id}`);
+    const pokemon = await response.json();
+    const speciesResponse = await fetch(pokemon.species.url);
+    const speciesData = await speciesResponse.json();
+    const correctName = speciesData.names.find((n: any) => n.language.name === 'ko')?.name 
+      || pokemon.name.charAt(0).toUpperCase() + pokemon.name.slice(1);
+    // 오답 포켓몬 3개
+    const otherIds = new Set<number>();
+    while (otherIds.size < 3) {
+      const otherId = Math.floor(Math.random() * MAX_POKEMON) + 1;
+      if (otherId !== id) otherIds.add(otherId);
+    }
+    const otherPokemon = await Promise.all(
+      Array.from(otherIds).map(async (otherId) => {
+        const otherResponse = await fetch(`https://pokeapi.co/api/v2/pokemon/${otherId}`);
+        const otherPokemonData = await otherResponse.json();
+        const otherSpeciesResponse = await fetch(otherPokemonData.species.url);
+        const otherSpeciesData = await otherSpeciesResponse.json();
+        const otherName = otherSpeciesData.names.find((n: any) => n.language.name === 'ko')?.name 
+          || otherPokemonData.name.charAt(0).toUpperCase() + otherPokemonData.name.slice(1);
+        return otherName;
+      })
+    );
+    const allOptions = [correctName, ...otherPokemon].sort(() => Math.random() - 0.5);
+    const correctAnswerIndex = allOptions.indexOf(correctName);
+    return {
+      id,
+      question: '이 포켓몬의 이름은?',
+      image: pokemon.sprites.other['official-artwork'].front_default || pokemon.sprites.front_default,
+      options: allOptions,
+      correctAnswer: correctAnswerIndex,
+      pokemonId: id,
+      explanation: `${correctName}입니다!`,
     };
-    
-    generateQuiz();
-  }, []);
+  };
+
+  const generateTypeQuestion = async (id: number): Promise<QuizQuestion> => {
+    const response = await fetch(`https://pokeapi.co/api/v2/pokemon/${id}`);
+    const pokemon = await response.json();
+    const speciesResponse = await fetch(pokemon.species.url);
+    const speciesData = await speciesResponse.json();
+    const korName = speciesData.names.find((n: any) => n.language.name === 'ko')?.name 
+      || pokemon.name.charAt(0).toUpperCase() + pokemon.name.slice(1);
+    // 타입 정보
+    const typeNames = await Promise.all(
+      pokemon.types.map(async (t: any) => {
+        const typeRes = await fetch(t.type.url);
+        const typeData = await typeRes.json();
+        return typeData.names.find((n: any) => n.language.name === 'ko')?.name || t.type.name;
+      })
+    );
+    const correctType = typeNames.join(', ');
+    // 오답 타입 3개
+    const allTypeList = ['풀', '불꽃', '물', '전기', '에스퍼', '얼음', '격투', '독', '땅', '비행', '벌레', '바위', '고스트', '드래곤', '강철', '페어리', '노말', '악'];
+    const wrongTypes = allTypeList.filter(t => !correctType.includes(t));
+    const otherTypes = wrongTypes.sort(() => Math.random() - 0.5).slice(0, 3);
+    const allOptions = [correctType, ...otherTypes].sort(() => Math.random() - 0.5);
+    const correctAnswerIndex = allOptions.indexOf(correctType);
+    return {
+      id,
+      question: `${korName}의 타입은 무엇일까요?`,
+      image: pokemon.sprites.other['official-artwork'].front_default || pokemon.sprites.front_default,
+      options: allOptions,
+      correctAnswer: correctAnswerIndex,
+      pokemonId: id,
+      explanation: `정답: ${correctType}`,
+    };
+  };
+
+  const generateAbilityQuestion = async (id: number): Promise<QuizQuestion> => {
+    const response = await fetch(`https://pokeapi.co/api/v2/pokemon/${id}`);
+    const pokemon = await response.json();
+    const speciesResponse = await fetch(pokemon.species.url);
+    const speciesData = await speciesResponse.json();
+    const korName = speciesData.names.find((n: any) => n.language.name === 'ko')?.name 
+      || pokemon.name.charAt(0).toUpperCase() + pokemon.name.slice(1);
+    // 특성 정보
+    const abilityNames = await Promise.all(
+      pokemon.abilities.map(async (a: any) => {
+        const abilityRes = await fetch(a.ability.url);
+        const abilityData = await abilityRes.json();
+        return abilityData.names.find((n: any) => n.language.name === 'ko')?.name || a.ability.name;
+      })
+    );
+    const correctAbility = abilityNames[0];
+    // 오답 특성 3개
+    const allAbilityList = ['정상', '맹독', '불꽃몸', '쓱쓱', '위협', '정신력', '프레셔', '축전', '모래숨기', '이상한비늘', '변색', '배짱', '도주', '촉촉바디', '초식', '무기력', '복안', '분노의점액', '슬러시', '마이페이스', '천진', '위엄', '저주받은바디', '메아리', '메탈프로텍트', '스킬링크', '이판사판'];
+    const wrongAbilities = allAbilityList.filter(a => !correctAbility.includes(a));
+    const otherAbilities = wrongAbilities.sort(() => Math.random() - 0.5).slice(0, 3);
+    const allOptions = [correctAbility, ...otherAbilities].sort(() => Math.random() - 0.5);
+    const correctAnswerIndex = allOptions.indexOf(correctAbility);
+    return {
+      id,
+      question: `${korName}의 특성 중 하나는 무엇일까요?`,
+      image: pokemon.sprites.other['official-artwork'].front_default || pokemon.sprites.front_default,
+      options: allOptions,
+      correctAnswer: correctAnswerIndex,
+      pokemonId: id,
+      explanation: `정답: ${correctAbility}`,
+    };
+  };
+
+  // 문제 출제 로직
+  const [currentQuiz, setCurrentQuiz] = useState<QuizQuestion | null>(null);
+
+  useEffect(() => {
+    if (!restored) return; // 상태 복원 전에는 문제 출제하지 않음
+    const nextQuiz = async () => {
+      setLoading(true);
+      let id = Math.floor(Math.random() * MAX_POKEMON) + 1;
+      let quiz: QuizQuestion;
+      if (score < 10) {
+        quiz = await generateNameQuestion(id);
+      } else if (score < 20) {
+        quiz = await generateTypeQuestion(id);
+      } else {
+        quiz = await generateAbilityQuestion(id);
+      }
+      setCurrentQuiz(quiz);
+      setLoading(false);
+    };
+    if (!quizFinished && !showResult) nextQuiz();
+    // 상태 저장
+    if (!quizFinished && !showResult) {
+      saveQuizState();
+    }
+  }, [currentQuestion, score, quizFinished, showResult, restored]);
 
   const handleAnswerClick = (optionIndex: number) => {
     setSelectedAnswer(optionIndex);
     setShowResult(true);
-
+    if (!currentQuiz) return;
     // 정답 확인
-    if (optionIndex === quizQuestions[currentQuestion].correctAnswer) {
+    if (optionIndex === currentQuiz.correctAnswer) {
       setScore(score + 1);
+      saveQuizState({ score: score + 1 });
+    } else {
+      // 틀린 경우 목숨 감소
+      const newLives = lives - 1;
+      setLives(newLives);
+      saveQuizState({ lives: newLives });
+      if (newLives === 0) {
+        setTimeout(() => {
+          setQuizFinished(true);
+          saveQuizState({ quizFinished: true });
+        }, 1500);
+      }
     }
-
-    // 답변 기록
-    const newAnswered = [...answeredQuestions];
-    newAnswered[currentQuestion] = true;
-    setAnsweredQuestions(newAnswered);
   };
 
   const handleNextQuestion = () => {
-    if (currentQuestion + 1 < quizQuestions.length) {
+    if (lives > 0) {
       setCurrentQuestion(currentQuestion + 1);
       setSelectedAnswer(null);
       setShowResult(false);
-    } else {
-      setQuizFinished(true);
+      setQuestionCount(questionCount + 1);
+      saveQuizState({
+        currentQuestion: currentQuestion + 1,
+        questionCount: questionCount + 1,
+      });
     }
   };
 
   const restartQuiz = () => {
     setCurrentQuestion(0);
     setScore(0);
+    setLives(MAX_LIVES);
     setShowResult(false);
     setSelectedAnswer(null);
     setQuizFinished(false);
-    setAnsweredQuestions([]);
     setPlayerName('');
     setScoreSaved(false);
+    setQuestionCount(0);
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(STORAGE_KEY);
+    }
   };
 
   const handleSaveScore = async () => {
@@ -164,8 +278,8 @@ export default function PokemonQuiz() {
         },
         body: JSON.stringify({
           playerName: playerName.trim(),
-          score,
-          totalQuestions: quizQuestions.length,
+          score: score,
+          totalQuestions: score,
         }),
       });
 
@@ -182,7 +296,7 @@ export default function PokemonQuiz() {
     }
   };
 
-  if (loading) {
+  if (loading || !currentQuiz) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-purple-500 via-pink-400 to-red-400 flex items-center justify-center">
         <div className="text-white text-3xl font-bold drop-shadow-lg">
@@ -191,26 +305,6 @@ export default function PokemonQuiz() {
       </div>
     );
   }
-
-  if (quizQuestions.length === 0) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-purple-500 via-pink-400 to-red-400 flex items-center justify-center p-6">
-        <div className="bg-white rounded-lg shadow-2xl p-8 text-center max-w-md">
-          <p className="text-lg font-semibold text-gray-800 mb-4">
-            퀴즈를 로드할 수 없습니다.
-          </p>
-          <Link href="/">
-            <button className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded-lg">
-              홈으로 돌아가기
-            </button>
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
-  const question = quizQuestions[currentQuestion];
-  const percentage = Math.round((score / quizQuestions.length) * 100);
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-purple-500 via-pink-400 to-red-400 p-6">
@@ -226,37 +320,36 @@ export default function PokemonQuiz() {
           <h1 className="text-4xl font-bold text-white drop-shadow-lg text-center flex-1">
             포켓몬 퀴즈
           </h1>
-          <div className="w-20"></div>
         </div>
 
         {!quizFinished ? (
           <div className="bg-white rounded-lg shadow-2xl p-8">
-            {/* 진행률 */}
+            {/* 진행 정보 */}
             <div className="mb-6">
-              <div className="flex justify-between items-center mb-2">
-                <span className="text-gray-700 font-semibold">
-                  문제 {currentQuestion + 1} / {quizQuestions.length}
-                </span>
-                <span className="text-lg font-bold text-blue-600">
-                  점수: {score}
-                </span>
-              </div>
-              <div className="w-full bg-gray-200 rounded-full h-3">
-                <div
-                  className="bg-blue-600 h-3 rounded-full transition-all duration-300"
-                  style={{
-                    width: `${((currentQuestion + 1) / quizQuestions.length) * 100}%`
-                  }}
-                ></div>
+              <div className="flex justify-between items-center mb-4">
+                <div className="flex items-center gap-2">
+                  <span className="text-gray-700 font-semibold">
+                    문제: {questionCount + 1}
+                  </span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="text-lg font-bold text-blue-600">
+                    점수: {score}
+                  </span>
+                  <span className="text-2xl">
+                    {Array(lives).fill('❤️').join('')}
+                    {Array(MAX_LIVES - lives).fill('🖤').join('')}
+                  </span>
+                </div>
               </div>
             </div>
 
             {/* 질문 */}
             <div className="text-center mb-8">
               <div className="relative w-full h-64 mb-6 flex items-center justify-center bg-gray-100 rounded-lg">
-                {question.image ? (
+                {currentQuiz.image ? (
                   <Image
-                    src={question.image}
+                    src={currentQuiz.image}
                     alt="포켓몬"
                     width={240}
                     height={240}
@@ -268,15 +361,15 @@ export default function PokemonQuiz() {
                 )}
               </div>
               <h2 className="text-2xl font-bold text-gray-800">
-                {question.question}
+                {currentQuiz.question}
               </h2>
             </div>
 
             {/* 선택지 */}
             <div className="space-y-4 mb-8">
-              {question.options.map((option, index) => {
+              {currentQuiz.options.map((option, index) => {
                 const isSelected = selectedAnswer === index;
-                const isCorrect = index === question.correctAnswer;
+                const isCorrect = index === currentQuiz.correctAnswer;
                 const isWrong = isSelected && !isCorrect;
 
                 let buttonClass = 'bg-gray-100 hover:bg-gray-200 text-gray-800';
@@ -293,7 +386,9 @@ export default function PokemonQuiz() {
                 return (
                   <button
                     key={index}
-                    onClick={() => !showResult && handleAnswerClick(index)}
+                    onClick={() => {
+                      if (!showResult) handleAnswerClick(index);
+                    }}
                     disabled={showResult}
                     className={`w-full p-4 rounded-lg font-semibold transition-all text-lg ${buttonClass} ${
                       !showResult ? 'cursor-pointer hover:scale-105' : 'cursor-default'
@@ -309,27 +404,34 @@ export default function PokemonQuiz() {
             {showResult && (
               <div className="space-y-4">
                 <div className={`p-4 rounded-lg ${
-                  selectedAnswer === question.correctAnswer
+                  selectedAnswer === currentQuiz.correctAnswer
                     ? 'bg-green-100 border-2 border-green-500'
                     : 'bg-red-100 border-2 border-red-500'
                 }`}>
                   <p className={`font-semibold ${
-                    selectedAnswer === question.correctAnswer
+                    selectedAnswer === currentQuiz.correctAnswer
                       ? 'text-green-800'
                       : 'text-red-800'
                   }`}>
-                    {selectedAnswer === question.correctAnswer ? '✓ 정답입니다!' : '✗ 틀렸습니다.'}
+                    {selectedAnswer === currentQuiz.correctAnswer ? '✓ 정답입니다!' : '✗ 틀렸습니다.'}
                   </p>
-                  <p className="text-gray-700 mt-2">{question.explanation}</p>
+                  <p className="text-gray-700 mt-2">{currentQuiz.explanation}</p>
                 </div>
+
+                {lives === 0 ? (
+                  <div className="bg-yellow-100 border-2 border-yellow-500 p-4 rounded-lg">
+                    <p className="font-semibold text-yellow-800">
+                      😢 모든 목숨을 잃었습니다! 게임이 끝났습니다.
+                    </p>
+                  </div>
+                ) : null}
 
                 <button
                   onClick={handleNextQuestion}
-                  className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-lg transition-colors"
+                  disabled={lives === 0}
+                  className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white font-bold py-3 rounded-lg transition-colors"
                 >
-                  {currentQuestion + 1 === quizQuestions.length
-                    ? '결과 보기'
-                    : '다음 문제'}
+                  다음 문제
                 </button>
               </div>
             )}
@@ -338,24 +440,29 @@ export default function PokemonQuiz() {
           // 결과 화면
           <div className="bg-white rounded-lg shadow-2xl p-8 text-center">
             <h2 className="text-4xl font-bold text-gray-800 mb-6">
-              퀴즈 완료!
+              게임 종료!
             </h2>
 
             <div className="mb-8">
               <div className="text-8xl font-bold text-blue-600 mb-4">
-                {percentage}%
+                {score}
               </div>
               <p className="text-2xl font-semibold text-gray-700 mb-2">
-                {score} / {quizQuestions.length} 정답
+                {questionCount}개 문제 중 {score}개 정답
               </p>
               <div className="text-lg text-gray-600">
-                {percentage >= 80
-                  ? '🎉 훌륭합니다! 포켓몬 박사가 되고 있어요!'
-                  : percentage >= 60
-                  ? '👍 좋습니다! 포켓몬 지식을 더 쌓아보세요.'
-                  : percentage >= 40
-                  ? '📚 괜찮습니다! 더 열심히 공부해봐요.'
-                  : '💪 화이팅! 다시 한 번 도전해보세요!'}
+                {questionCount > 0 && (
+                  <>
+                    정확도: {Math.round((score / questionCount) * 100)}%<br/>
+                    {score >= questionCount * 0.8
+                      ? '🎉 훌륭합니다! 포켓몬 박사가 되고 있어요!'
+                      : score >= questionCount * 0.6
+                      ? '👍 좋습니다! 포켓몬 지식을 더 쌓아보세요.'
+                      : score >= questionCount * 0.4
+                      ? '📚 괜찮습니다! 더 열심히 공부해봐요.'
+                      : '💪 화이팅! 다시 한 번 도전해보세요!'}
+                  </>
+                )}
               </div>
             </div>
 
